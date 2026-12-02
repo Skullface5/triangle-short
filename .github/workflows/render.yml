@@ -1,0 +1,140 @@
+name: Render Triangle short (20-way parallel)
+
+on:
+  workflow_dispatch:
+    inputs:
+      assemble_only:
+        description: Reuse artifacts from a previous run instead of re-rendering
+        type: boolean
+        default: false
+      source_run:
+        description: Run ID to reuse (only when assemble_only is true)
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  audio:
+    if: ${{ !inputs.assemble_only }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install ffmpeg
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
+      - name: Install Python dependencies
+        run: python3 -m pip install --disable-pip-version-check numpy scipy pillow
+      - name: Convert narration to 48k mono wav
+        run: ffmpeg -y -v error -i voice/voice.mp3 -ac 1 -ar 48000 -c:a pcm_s16le voice/voice.wav && ffprobe -v error -show_entries format=duration -of default=nk=1:nw=1 voice/voice.wav
+      - name: Build soundtrack
+        run: python3 mix.py
+        working-directory: audio
+      - name: Upload audio
+        uses: actions/upload-artifact@v4
+        with:
+          name: soundtrack
+          path: |
+            audio/mix.wav
+            audio/cues.md
+            voice/voice.wav
+            voice/words.json
+          retention-days: 7
+
+  chunks:
+    if: ${{ !inputs.assemble_only }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      max-parallel: 20
+      matrix:
+        index: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - name: Install Node dependencies
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Ensure Chrome
+        run: npx remotion browser ensure
+      - name: Render chunk
+        run: |
+          IDX=${{ matrix.index }}
+          ID=$(printf '%02d' "$IDX")
+          START=$(( (IDX - 1) * 2888 / 20 ))
+          END=$(( IDX * 2888 / 20 - 1 ))
+          echo "chunk $ID: frames $START-$END" | tee -a "$GITHUB_STEP_SUMMARY"
+          npx remotion render src/index.ts TriangleShort "out/part-$ID.mp4" \
+            --frames="$START-$END" --codec h264 --crf 16 \
+            --gl=swangle --concurrency 2 --log=error --timeout=120000
+          printf '{"chunk":%d,"start":%d,"end":%d,"done":true,"utc":"%s"}\n' \
+            "$IDX" "$START" "$END" "$(date -u +%FT%TZ)" > "progress-$ID.json"
+      - name: Upload chunk
+        uses: actions/upload-artifact@v4
+        with:
+          name: chunk-${{ matrix.index >= 10 && matrix.index || format('0{0}', matrix.index) }}
+          path: |
+            out/part-*.mp4
+            progress-*.json
+          retention-days: 7
+
+  assemble:
+    needs: [audio, chunks]
+    if: ${{ always() && (needs.audio.result == 'success' || inputs.assemble_only) && (needs.chunks.result == 'success' || inputs.assemble_only) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install ffmpeg binary
+        run: |
+          npm install --no-audit --no-fund ffmpeg-static
+          echo "FF=$(node -p "require('ffmpeg-static')")" >> "$GITHUB_ENV"
+      - name: Download current-run artifacts
+        if: ${{ !inputs.assemble_only }}
+        uses: actions/download-artifact@v4
+        with:
+          pattern: chunk-*
+          path: parts
+          merge-multiple: true
+      - name: Download soundtrack from current run
+        if: ${{ !inputs.assemble_only }}
+        uses: actions/download-artifact@v4
+        with:
+          name: soundtrack
+          path: soundtrack
+      - name: Download prior-run artifacts
+        if: ${{ inputs.assemble_only }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          RUN=${{ inputs.source_run }}
+          for n in $(seq -w 1 20); do
+            gh run download "$RUN" -n "chunk-$n" -D parts
+          done
+          gh run download "$RUN" -n soundtrack -D soundtrack
+      - name: Concatenate and mux
+        run: |
+          : > concat.txt
+          for n in $(seq -w 1 20); do echo "file 'parts/out/part-$n.mp4'" >> concat.txt; done
+          "$FF" -y -f concat -safe 0 -i concat.txt \
+            -c:v libx264 -crf 16 -preset veryfast -pix_fmt yuv420p silent.mp4
+          "$FF" -y -i silent.mp4 -i soundtrack/audio/mix.wav \
+            -map 0:v:0 -map 1:a:0 -c:v copy -c:a aac -b:a 192k \
+            -shortest -movflags +faststart final.mp4
+      - name: Upload final video
+        uses: actions/upload-artifact@v4
+        with:
+          name: triangle-short-final
+          path: final.mp4
+          retention-days: 30

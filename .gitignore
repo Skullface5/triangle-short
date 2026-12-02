@@ -1,0 +1,9 @@
+node_modules/
+out/
+.remotion-tmp/
+audio/_cache/
+audio/*.npy
+voice/*.onnx
+voice/*.onnx.json
+voice/voice.wav
+*.mp4
