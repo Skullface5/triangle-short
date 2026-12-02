@@ -69,6 +69,20 @@ export const townsfolk = (v = 0): Outfit => {
   return v % 2 ? { ...o, hat: "bonnet", dress: ["#d9a441", "#c25a7a", "#5a8fc2"][v % 3] } : { ...o, hat: "tophat" };
 };
 
+// ---- Triangle Shirtwaist cast (1911 garment workers, owners, floor cutter) ----
+export const SHIRTWAIST = (v = 0): Outfit => {
+  const blouses = ["#f4f0e6", "#dfe6ef", "#f0e2d6", "#e7eef2", "#efe7d8"];
+  const skirts = ["#5a4a44", "#3f4a5a", "#6a5148", "#4a4f3f", "#574a5a"];
+  const hair = ["#4a3426", "#2a201a", "#7a5a3c", "#5a3b2a", "#8a6a44"];
+  return { jacket: blouses[v % 5], pants: skirts[v % 5], dress: skirts[v % 5], boots: "#3a2e28",
+    hat: "hair", hair: hair[v % 5], skin: SKINS[v % 4], build: v % 6 === 0 ? "kid" : "adult" };
+};
+export const OWNER = (v = 0): Outfit => ({ jacket: ["#2f3640", "#3a2f2a"][v % 2], pants: "#2a2f38",
+  boots: "#1e1a18", hat: "tophat", skin: SKINS[v % 4], build: "stout",
+  ...(v % 2 ? { moustache: "#3a2a1c" } : {}) });
+export const CUTTER = (v = 0): Outfit => ({ jacket: "#6b7a5a", pants: "#3a3a30", boots: "#2a201a",
+  hat: "cap", cap: "#4a4038", buttons: "#d9dde0", skin: SKINS[v % 4] });
+
 export class Pen {
   g: CanvasRenderingContext2D;
   ol = 12;
